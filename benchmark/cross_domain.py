@@ -74,6 +74,7 @@ class CrossDomainBenchmark:
         factorial_protocol: bool = False,
         factorial_phase: Optional[Literal["selection", "final"]] = None,
         expected_membership: Optional[Dict[str, str]] = None,
+        anomaly_cache_path: Optional[str] = None,
     ) -> None:
         self.datasets = datasets
         self.output_dir = output_dir
@@ -82,6 +83,7 @@ class CrossDomainBenchmark:
         self.factorial_protocol = factorial_protocol or factorial_phase is not None
         self.factorial_phase = factorial_phase
         self.expected_membership = expected_membership or {}
+        self.anomaly_cache_path = anomaly_cache_path
         self.handle_unknown_categories = handle_unknown_categories
         self.use_anomaly_feature = use_anomaly_feature
         self.anomaly_contamination = anomaly_contamination
@@ -189,15 +191,25 @@ class CrossDomainBenchmark:
         y_test = cast(pd.Series, y_test)
 
         anomaly_method = experiment.components.get("anomaly_signal", "None")
+        anomaly_cache_metrics = {}
         if self.use_anomaly_feature and anomaly_method != "None":
-            X_train, X_val, X_test = add_anomaly_scores(
-                X_train,
-                X_val,
-                X_test,
-                method=anomaly_method,
-                random_state=seed,
-                contamination=self.anomaly_contamination,
-            )
+            if anomaly_method == 'LOF' and self.anomaly_cache_path:
+                from model.anomaly_cache import cached_lof_scores
+                (X_train, X_val, X_test), anomaly_cache_metrics = cached_lof_scores(
+                    X_train, X_val, X_test, cache_dir=self.anomaly_cache_path,
+                    seed=seed, contamination=self.anomaly_contamination,
+                    context={'dataset': dataset_name, 'phase': self.factorial_phase,
+                             'protocol': split_metadata.get('protocol', 'legacy'),
+                             'split': split_metadata})
+            else:
+                X_train, X_val, X_test = add_anomaly_scores(
+                    X_train,
+                    X_val,
+                    X_test,
+                    method=anomaly_method,
+                    random_state=seed,
+                    contamination=self.anomaly_contamination,
+                )
             X_train = cast(pd.DataFrame, X_train)
             X_val = cast(pd.DataFrame, X_val)
             X_test = cast(pd.DataFrame, X_test)
@@ -290,6 +302,7 @@ class CrossDomainBenchmark:
 
         metrics = {
             **split_metadata,
+            **anomaly_cache_metrics,
             "dataset": dataset_name,
             "exp_id": experiment.exp_id,
             "seed": seed,
