@@ -1,4 +1,5 @@
 import logging
+import hashlib
 import os
 import random
 import time
@@ -34,6 +35,7 @@ from evaluation.metrics import (
 )
 from evaluation.synth_eval import evaluate_synthetic_data, extract_synthetic_tail
 from .ablation import AblationExperiment
+from .factorial_split import PARTITIONS, SELECTION_PROTOCOL, split_factorial_data
 from .temporal_cv import TemporalLeakageFreeCV, TimeGapConfig
 
 logger = logging.getLogger(__name__)
@@ -69,11 +71,17 @@ class CrossDomainBenchmark:
         gan_early_stopping_patience: int = 10,
         gan_early_stopping_delta: float = 1e-3,
         sensitivity_targets: Optional[List[float]] = None,
+        factorial_protocol: bool = False,
+        factorial_phase: Optional[Literal["selection", "final"]] = None,
+        expected_membership: Optional[Dict[str, str]] = None,
     ) -> None:
         self.datasets = datasets
         self.output_dir = output_dir
         self.random_seeds = random_seeds or [42, 123]
         self.data_root = data_root
+        self.factorial_protocol = factorial_protocol or factorial_phase is not None
+        self.factorial_phase = factorial_phase
+        self.expected_membership = expected_membership or {}
         self.handle_unknown_categories = handle_unknown_categories
         self.use_anomaly_feature = use_anomaly_feature
         self.anomaly_contamination = anomaly_contamination
@@ -129,9 +137,38 @@ class CrossDomainBenchmark:
         df = data_loader.load_raw()
         config = data_loader.config
 
-        train_df, val_df, test_df = self._split_dataset(df, config, temporal_cv)
+        split_metadata: Dict[str, Any] = {}
+        calibration_count = 0
+        if self.factorial_protocol:
+            parts = split_factorial_data(
+                df, config['label_col'], config.get('temporal_col'),
+                include_selection=self.factorial_phase is not None,
+                validate_test_classes=self.factorial_phase != 'selection')
+            train_df, calibration_df, threshold_df = parts[:3]
+            test_df = parts[-2] if self.factorial_phase == 'selection' else parts[-1]
+            partition_names = PARTITIONS if self.factorial_phase else ('train', 'calibration', 'threshold', 'test')
+            calibration_count = len(calibration_df)
+            for name, part in zip(partition_names, parts):
+                membership = np.sort(part.index.to_numpy(dtype=np.int64)).astype('<i8').tobytes()
+                split_metadata[f'{name}_membership_sha256'] = hashlib.sha256(membership).hexdigest()
+                if name == 'test' and self.factorial_phase == 'selection':
+                    continue
+                split_metadata[f'{name}_partition_samples'] = len(part)
+                split_metadata[f'{name}_positive_samples'] = int((part[config['label_col']] == 1).sum())
+                if config.get('temporal_col'):
+                    split_metadata[f'{name}_time_min'] = str(part[config['temporal_col']].min())
+                    split_metadata[f'{name}_time_max'] = str(part[config['temporal_col']].max())
+            if any(split_metadata.get(key) != value for key, value in self.expected_membership.items()):
+                raise ValueError('Partition membership differs from the locked selection run')
+            split_metadata.update(protocol=SELECTION_PROTOCOL if self.factorial_phase else 'timestamp_grouped_four_way_v1',
+                                  calibration_samples=len(calibration_df), threshold_samples=len(threshold_df))
+            if self.factorial_phase:
+                split_metadata['evaluation_partition'] = 'selection' if self.factorial_phase == 'selection' else 'test'
+            val_df = pd.concat([calibration_df, threshold_df])
+        else:
+            train_df, val_df, test_df = self._split_dataset(df, config, temporal_cv)
 
-        if self.handle_unknown_categories:
+        if self.handle_unknown_categories and not self.factorial_protocol:
             train_df, val_df, test_df = self._prepare_unknown_categories(
                 train_df,
                 val_df,
@@ -167,11 +204,17 @@ class CrossDomainBenchmark:
 
         assert X_test is not None
         assert X_val is not None
+        X_calibration = X_val.iloc[:calibration_count] if self.factorial_protocol else X_val
+        y_calibration = y_val.iloc[:calibration_count] if self.factorial_protocol else y_val
+        if self.factorial_protocol:
+            X_val = X_val.iloc[calibration_count:]
+            y_val = y_val.iloc[calibration_count:]
         X_train_resampled, y_train_resampled = self._apply_oversampling(
             X_train, y_train, method=experiment.components["oversampling"], seed=seed
         )
         syn_eval = {}
-        syn_X, syn_y = extract_synthetic_tail(X_train, X_train_resampled, y_train, y_train_resampled)
+        syn_X, syn_y = (None, None) if self.factorial_phase else extract_synthetic_tail(
+            X_train, X_train_resampled, y_train, y_train_resampled)
         if syn_X is not None:
             syn_eval = evaluate_synthetic_data(
                 X_real=X_train,
@@ -195,13 +238,13 @@ class CrossDomainBenchmark:
 
         calib_method = experiment.components["calibration"]
         if calib_method in {"Platt", "Isotonic"}:
-            model = self._apply_calibration(model, X_val, y_val, calib_method)
+            model = self._apply_calibration(model, X_calibration, y_calibration, calib_method)
             calib_probs = np.asarray(model.predict_proba(X_val))[:, 1]
             test_probs = np.asarray(model.predict_proba(X_test))[:, 1]
         elif calib_method == "Temperature":
             raw_calib_probs = np.asarray(model.predict_proba(X_val))[:, 1]
             temp_scaler = TemperatureScaler()
-            temp_scaler.fit(raw_calib_probs, y_val)
+            temp_scaler.fit(np.asarray(model.predict_proba(X_calibration))[:, 1], y_calibration)
             calib_probs = temp_scaler.transform(raw_calib_probs)
             test_probs = temp_scaler.transform(np.asarray(model.predict_proba(X_test))[:, 1])
         else:
@@ -213,7 +256,7 @@ class CrossDomainBenchmark:
             validation_metrics = metrics_at_threshold(y_val, calib_probs, selected)
             evaluation_metrics = metrics_at_threshold(y_test, test_probs, selected)
             predictions = test_probs >= selected
-            self.sensitivity_results.append({
+            sensitivity_row = {
                 "dataset": dataset_name, "exp_id": experiment.exp_id, "seed": seed,
                 "target": target, "threshold": selected,
                 "validation_precision": validation_metrics["precision"],
@@ -226,7 +269,11 @@ class CrossDomainBenchmark:
                 "test_alerts": int(predictions.sum()),
                 "test_fraud_detected": int(np.sum(predictions & (np.asarray(y_test) == 1))),
                 "test_fraud_total": int(np.sum(np.asarray(y_test) == 1)),
-            })
+            }
+            if self.factorial_phase == 'selection':
+                sensitivity_row = {key.replace('test_', 'selection_', 1) if key.startswith('test_') else key: value
+                                   for key, value in sensitivity_row.items()}
+            self.sensitivity_results.append(sensitivity_row)
 
         if self.threshold_strategy == "fpr":
             threshold, calib_prec, calib_rec, calib_fpr = select_threshold_by_fpr(
@@ -242,6 +289,7 @@ class CrossDomainBenchmark:
         test_pred = (test_probs >= threshold).astype(int)
 
         metrics = {
+            **split_metadata,
             "dataset": dataset_name,
             "exp_id": experiment.exp_id,
             "seed": seed,
@@ -261,9 +309,8 @@ class CrossDomainBenchmark:
             "precision": precision_score(y_test, test_pred, zero_division=0),
             "recall": recall_score(y_test, test_pred, zero_division=0),
             "f1": test_metrics_at_th["f1"],
-            "recall_at_precision_target": recall_at_precision_target(
-                y_test, test_probs, self.precision_target
-            ),
+            **({"recall_at_precision_target": recall_at_precision_target(
+                y_test, test_probs, self.precision_target)} if not self.factorial_protocol else {}),
             "lift_top_1pct": lift_at_top_k(y_test, test_probs, 0.01),
             "train_time": train_time,
             "train_samples": len(X_train_resampled),
@@ -282,6 +329,11 @@ class CrossDomainBenchmark:
                 "tstr_f1": syn_eval.get("tstr_f1"),
             }
         )
+
+        if self.factorial_phase == 'selection':
+            metrics['selection_fraud_ratio'] = metrics.pop('test_fraud_ratio')
+            metrics.pop('test_samples')
+            return metrics
 
         pr_auc_ci = bootstrap_pr_auc(
             y_test,

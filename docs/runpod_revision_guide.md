@@ -1,5 +1,7 @@
 # Runpod guide for revision experiments
 
+For the SSH-based setup/run/resume/download commands, see [Runpod manager](runpod_manager.md). The manual commands below remain useful for diagnosis and historical runs.
+
 This guide uses a Runpod PyTorch template, SSH, and a normal Git checkout. It does not require an API key, a custom image, an S3 key, or a container registry credential. Create the Pod only when ready to run: GPU time is billed while it runs, and storage charges may continue after it is stopped. Before starting, choose a spending limit, review current Runpod pricing, and check how to stop the selected Pod. Back up the results before terminating a Pod or deleting storage.
 
 ## 1. Before creating a Pod

@@ -1,0 +1,16 @@
+{
+  "status": "design_only_not_executable",
+  "protocol": "timestamp_grouped_five_way_v2",
+  "datasets": ["01_creditcard.csv", "03_fraud_oracle.csv", "04_bank_account.csv", "05_online_payment.csv"],
+  "seeds": [42, 123, 456, 789, 1011],
+  "split_seed": 42,
+  "target_split_proportions": {"train": 0.5, "calibration": 0.1, "threshold": 0.1, "selection": 0.1, "test": 0.2},
+  "factors": {
+    "oversampling": ["None", "ROS", "SMOTE", "BorderlineSMOTE", "SMOTEENN", "PytorchGAN", "CTGAN", "ConditionalWGAN-GP"],
+    "model": ["LogisticRegression", "DecisionTree", "RandomForest", "XGBoost", "MLP"],
+    "anomaly_signal": ["None", "IsolationForest", "LOF"],
+    "calibration": ["None", "Platt", "Isotonic"]
+  },
+  "precision_targets": [0.5, 0.7, 0.8, 0.9, 0.95],
+  "gan_options": {"gan_train_max_minority_ratio": 0.5, "gan_hidden_dim": 64, "gan_noise_dim": 50, "gan_n_critic": 2, "gan_epochs": 100, "gan_batch_size": 128, "gan_early_stopping": true, "gan_early_stopping_patience": 10, "gan_early_stopping_delta": 0.001}
+}
