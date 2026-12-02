@@ -17,7 +17,7 @@ from pathlib import Path
 
 REPOSITORY = 'https://github.com/rudyhendrawn/data-synth-research.git'
 SOURCE = Path('/workspace/research-code')
-ENVIRONMENT = Path('/workspace/research-venv')
+ENVIRONMENT = Path('/opt/research-venv')
 RESULTS = Path('/workspace/managed-results')
 MANAGER = '/workspace/runpod_manager.py'
 PILOT_PROTOCOL = 'timestamp_grouped_five_way_v2'
@@ -230,7 +230,8 @@ def remote_setup(args):
             SOURCE.mkdir()
             archive = subprocess.Popen(['git', '-C', str(checkout), 'archive', args.commit], stdout=subprocess.PIPE)
             try:
-                run(['tar', '-x', '-C', SOURCE], stdin=archive.stdout)
+                run(['tar', '--no-same-owner', '--no-same-permissions', '--touch',
+                     '--no-overwrite-dir', '-x', '-C', SOURCE], stdin=archive.stdout)
             finally:
                 archive.stdout.close()
             if archive.wait() != 0:
@@ -240,6 +241,7 @@ def remote_setup(args):
     python = ENVIRONMENT / 'bin/python'
     torch_version = subprocess.check_output([str(python), '-c',
         'import torch; assert torch.cuda.is_available(); print(torch.__version__)'], text=True).strip()
+    inherited = subprocess.run(['python3', '-m', 'pip', 'check'], capture_output=True, text=True)
     constraint = Path('/workspace/torch-constraint.txt')
     constraint.write_text('torch==' + torch_version + '\n')
     run([python, '-m', 'pip', 'install', '--no-cache-dir', '-c', constraint, '-r', SOURCE / 'requirements.txt'])
@@ -250,8 +252,14 @@ def remote_setup(args):
     with (RESULTS / 'pip-freeze.txt').open('w') as handle:
         run([python, '-m', 'pip', 'freeze'], stdout=handle)
     if check.returncode:
-        raise RuntimeError('Dependency conflicts recorded in /workspace/managed-results/pip-check.txt; review before running')
-    run([python, '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=SOURCE)
+        problems = set((RESULTS / 'pip-check.txt').read_text().splitlines())
+        inherited_nixl = {line for line in inherited.stdout.splitlines()
+                          if line.startswith('nixl ') and line.endswith(' requires nixl-cu12, which is not installed.')}
+        if not problems or not problems <= inherited_nixl:
+            raise RuntimeError('Dependency conflicts recorded in /workspace/managed-results/pip-check.txt; review before running')
+        print('Warning: inherited NIXL/CUDA 12 conflict recorded; this benchmark does not use NIXL.', file=sys.stderr)
+    if not args.skip_tests:
+        run([python, '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=SOURCE)
     print('Setup verified; no experiments started.')
 
 
@@ -349,6 +357,7 @@ def main():
     parser.add_argument('command', choices=['setup', 'preflight', 'pilot', 'pilot-gan', 'factorial-pilot', 'full', 'partial', 'continue', 'status', 'download'])
     parser.add_argument('--host', default='runpod-research', help='Local SSH alias')
     parser.add_argument('--commit')
+    parser.add_argument('--skip-tests', action='store_true', help='Skip setup tests, including tests that train small models')
     parser.add_argument('--config', default='/workspace/research-code/configs/revision_experiments.json', help='Pod JSON path; partial requires a separately prepared config')
     parser.add_argument('--data-root', default='/workspace/data/parquet')
     parser.add_argument('--data-format', choices=['csv', 'parquet'], default='parquet')

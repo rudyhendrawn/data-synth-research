@@ -13,7 +13,7 @@ Deploy a reviewed commit containing the five-way runner and pilot code before us
 python3 scripts/runpod_manager.py setup --commit YOUR_REVIEWED_COMMIT_SHA
 ```
 
-Setup checks CUDA, installs dependencies without replacing template PyTorch, and runs the tests. If inherited template dependencies make `pip check` fail (for example, the previously observed nixl issue), inspect `/workspace/managed-results/pip-check.txt` and resolve the template conflict before training. After transferring each profile below, run `preflight` before launching it. Preflight checks the conversion-report checksums, tool availability, package imports and CUDA, and shows free storage and RAM; it does not start training.
+Setup checks CUDA and installs dependencies without replacing template PyTorch. Use `--skip-tests` if setup must not run the test suite, which includes small training tests. The environment resides on the Pod's container disk because the mounted volume can reject file metadata changes. Setup logs the known pre-existing NIXL/CUDA 12 conflict without blocking; other dependency conflicts still fail setup. Inspect `/workspace/managed-results/pip-check.txt` for details. After transferring each profile below, run `preflight` before launching it. Preflight checks the conversion-report checksums, tool availability, package imports and CUDA, and shows free storage and RAM; it does not start training.
 
 ## Run in stages
 

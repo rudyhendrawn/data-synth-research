@@ -9,7 +9,7 @@ Run commands from the local repository using Python 3.10+. The Mac needs SSH and
 All persistent Pod targets are under `/workspace`:
 
 - `/workspace/research-code`: reviewed source snapshot and `.deployment-commit`.
-- `/workspace/research-venv`: environment inheriting template PyTorch.
+- `/opt/research-venv`: Pod-local environment inheriting template PyTorch. Re-run setup after replacing the Pod; do not reuse a partial venv on the mounted volume.
 - `/workspace/data/parquet`: datasets transferred by you.
 - `/workspace/managed-results`: logs, configuration, environment, CSVs and GAN caches.
 
@@ -23,7 +23,7 @@ Choose the reviewed full commit SHA, not a moving branch name:
 python3 scripts/runpod_manager.py setup --commit <40_CHARACTER_COMMIT_SHA>
 ```
 
-Default SSH alias: `runpod-research`; override with `--host OTHER_ALIAS`. Setup preserves template torch through a version constraint, checks CUDA and dependencies, saves pip output, and runs the test suite. An inherited dependency conflict (such as nixl) stops setup: inspect `/workspace/managed-results/pip-check.txt` instead of silently ignoring it. Correct the template dependency issue before retrying. Unpinned requirements can resolve differently on a new Pod; the recorded environment documents that difference, not guarantees identical resolution.
+Default SSH alias: `runpod-research`; override with `--host OTHER_ALIAS`. Setup preserves template torch through a version constraint, checks CUDA and dependencies, saves pip output, and runs the test suite unless `--skip-tests` is supplied. The known pre-existing NIXL/CUDA 12 conflict is logged as a warning; all other dependency conflicts stop setup. See `/workspace/managed-results/pip-check.txt`. Unpinned requirements can resolve differently on a new Pod; the recorded environment documents that difference but does not guarantee identical resolution.
 
 After migration, dependencies outside the mounted volume may be missing. Retry setup and inspect errors. A venv is not portable across Python/template versions: preserve an incompatible environment by renaming it before recreating it; never assume its files alone make it usable.
 
