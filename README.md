@@ -1,5 +1,7 @@
 # Data-Synth-Research
 
+For current Runpod experiment operations, monitoring all four datasets, queue scripts, resource reports and backups, see [Experiment utilities and operations guide](docs/experiment_utilities.md).
+
 A reproducible research project for **fraud detection under class imbalance**, focused on:
 - synthetic data generation (GAN-based oversampling),
 - leakage-aware evaluation,
